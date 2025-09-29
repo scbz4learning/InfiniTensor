@@ -48,7 +48,6 @@ struct OpType {
         ConcatFromSequence,
         ConstantOfShape,
         Conv,          // ComputationIntensive
-        Conv3d,        // ComputationIntensive
         ConvInteger,   // ComputationIntensive
         ConvTranspose, // ComputationIntensive
         Cos,           // Unary
@@ -134,6 +133,11 @@ struct OpType {
         Pow,           // Binary
         QLinearConv,   // ComputationIntensive
         QLinearMatMul, // ComputationIntensive
+        
+        // // TODO
+        // ConvTransNHWC,
+        ConvBackwardFilter, // ComputationIntensive
+        
         QuantizeLinear,
         RNN,
         RandomNormal,
@@ -211,9 +215,6 @@ struct OpType {
         G2BMM,
         GBMM,
         MemBound,
-        // TODO
-        ConvTransNHWC,
-        ConvBackwardFilter,
         ReluBackward,
         SigmoidBackward,
         TanhBackward,

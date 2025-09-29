@@ -25,11 +25,25 @@ class GraphHandlerObj {
 
     inline OpVec operators() { return g->getOperators(); }
 
-    Tensor conv(Tensor input, Tensor weight, Tensor output, int ph, int pw,
-                int sh, int sw, int dh, int dw);
-    Tensor convTransposed2d(Tensor input, Tensor weight, Tensor output, int ph,
-                            int pw, int sh, int sw, int dh, int dw, int oph,
-                            int opw);
+    Tensor conv(Tensor input, Tensor weight, Tensor bias, Tensor output,
+                std::string auto_pad_str, const vector<int> &dilations,
+                int group, const vector<int> &kernel_shape,
+                const vector<int> &pads, const vector<int> &strides,
+                ActType act);
+    Tensor convTranspose(Tensor input, Tensor weight, Tensor output,
+                         std::string auto_pad_str, const vector<int> &dilations,
+                         int group, const vector<int> &pads, const vector<int> &strides,
+                         const vector<int> &output_padding, const vector<int> &output_shape,
+                         Tensor bias, ActType act);
+    Tensor convInteger(Tensor input, Tensor weight, Tensor output,
+                       Tensor x_zero_point, Tensor w_zero_point,
+                       std::string auto_pad_str, const vector<int> &dilations,
+                       int group, const vector<int> &kernel_shape,
+                       const vector<int> &pads, const vector<int> &strides);
+    Tensor convBackwardFilter(Tensor inputX, Tensor diffY, Tensor diffW,
+                              std::string auto_pad_str, const vector<int> &dilations,
+                              int group, const vector<int> &pads, const vector<int> &strides,
+                              Tensor bias, ActType act);
     Tensor matmul(Tensor a, Tensor b, Tensor y, bool transA, bool transB,
                   Tensor bias, ActType act,
                   std::string matmul_compute_type = "default");

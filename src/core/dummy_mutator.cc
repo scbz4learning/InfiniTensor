@@ -15,10 +15,12 @@ vector<Graph> DummyMutator::run(const Graph &inGraph) {
     auto g = make_ref<GraphObj>(runtime);
     auto a0 = g->cloneTensor(op0->getInputs()[0]),
          w0 = g->cloneTensor(op0->getInputs()[1]),
+         b0 = g->cloneTensor(op0->getInputs().size() == 3 ? op0->getInputs()[2] : nullptr),
          o0 = g->cloneTensor(op0->getOutput());
-    auto [ph, pw, sh, sw, dh, dw] = op0->getPadStrideDilation();
+    auto [pads, strides, dilations] = op0->getPadStrideDilation();
+    auto ph = pads[0], pw = pads[1], sh = strides[0], sw = strides[1], dh = dilations[0], dw = dilations[1];
     auto t =
-        g->addOp<ConvObj>(a0, w0, nullptr, ph, pw, sh, sw, dh, dw)->getOutput();
+        g->addOp<ConvObj>(a0, w0, b0, nullptr)->getOutput();
     g->addOpWithOutputs<ReluObj>(t, o0);
     return {inGraph, g};
 }

@@ -2,425 +2,188 @@
 
 namespace infini {
 
-ConvBaseObj::ConvBaseObj(OpType opType, TensorVec inputs, Tensor &output,
-                         int ph, int pw, int sh, int sw, int dh, int dw,
-                         const Tensor &inputInConvFWD,
-                         const Tensor &weightInConvFWD, ActType act)
-    : OperatorObj(opType, inputs, {output}), ph(ph), pw(pw), sh(sh), sw(sw),
-      dh(dh), dw(dw), padding(PaddingMode::Other), act(act) {}
-ConvBaseObj::ConvBaseObj(OpType opType, TensorVec inputs, Tensor &output,
-                         PaddingMode mode, int sh, int sw, int dh, int dw,
-                         const Tensor &inputInConvFWD,
-                         const Tensor &weightInConvFWD, ActType act)
-    : OperatorObj(opType, inputs, {output}), ph(-1), pw(-1), sh(sh), sw(sw),
-      dh(dh), dw(dw), padding(mode), act(act) {
-    IT_ASSERT(mode != PaddingMode::Other);
+ConvBaseObj::ConvBaseObj(GraphObj *graph, OpType opType, TensorVec inputs, Tensor &output,
+                         std::string auto_pad, const vector<int> &dilations,
+                         int group, const vector<int> &kernel_shape,
+                         const vector<int> &pads, const vector<int> &strides,
+                         ActType act)
+    : OperatorObj(opType, inputs, {output}), padding(fromPaddingModeStr(auto_pad)), dilations(dilations),
+      group(group), kernel_shape(kernel_shape), pads(pads), strides(strides), act(act) {
+    if (auto_pad != "NOTSET") {
+        IT_ASSERT(pads.empty(), "pads cannot be used simultaneously with auto_pad");
+    }
+    int ndim = inputs[0]->getDims().size() - 2;
+    if (this->dilations.empty()) {
+        this->dilations.assign(ndim, 1);
+    } else {
+        IT_ASSERT(static_cast<int>(this->dilations.size()) == ndim);
+    }
+    if (this->strides.empty()) {
+        this->strides.assign(ndim, 1);
+    } else {
+        IT_ASSERT(static_cast<int>(this->strides.size()) == ndim);
+    }
+    IT_ASSERT(checkValid(graph));
 }
 
-string ConvBaseObj::toString() const {
+std::string ConvBaseObj::toString() const {
     std::ostringstream os;
     os << type.toString() << "[" << getGuid() << "]";
     os << "(";
-    if (inputs.size() == 2) {
-        os << vecToString(inputs[0]->getDims()) << ",";
-        os << vecToString(inputs[1]->getDims()) << ",";
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        os << vecToString(inputs[i]->getDims());
+        if (i < inputs.size() - 1) os << ",";
     }
-    os << "p=[" << ph << "," << pw << "],";
-    os << "s=[" << sh << "," << sw << "],";
-    os << "d=[" << dh << "," << dw << "],";
-    // os << "act=" << enum_to_underlying(act) << ",";
-    os << "input=" << inputs[0]->getGuid() << ",";
-    os << "weight=" << inputs[1]->getGuid() << ",";
-    os << "output=" << outputs[0]->getGuid() << ")";
+    os << ", pads=" << vecToString(pads);
+    os << ", strides=" << vecToString(strides);
+    os << ", dilations=" << vecToString(dilations);
+    os << ", group=" << group;
+    os << ", act=" << enum_to_underlying(act);
+    os << ")";
     return os.str();
+}
+
+ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor bias, Tensor output,
+                 std::string auto_pad, const vector<int> &dilations,
+                 int group, const vector<int> &kernel_shape,
+                 const vector<int> &pads, const vector<int> &strides,
+                 ActType act)
+    : ConvBaseObj(graph, OpType::Conv, bias ? TensorVec{input, weight, bias} : TensorVec{input, weight}, output,
+                  auto_pad, dilations, group, kernel_shape.empty() ? vector<int>(weight->getDims().begin() + 2, weight->getDims().end()) : kernel_shape, pads, strides, act) {}
+optional<vector<Shape>> ConvObj::inferShape(const TensorVec &inputs) {
+    // Implement ONNX Conv shape inference
+    // Simplified version
+    const auto &input = inputs[0];
+    const auto &weight = inputs[1];
+    auto input_dims = input->getDims();
+    auto weight_dims = weight->getDims();
+    int ndim = input_dims.size() - 2; // spatial dims
+    vector<int> output_dims(ndim + 2);
+    output_dims[0] = input_dims[0]; // N
+    output_dims[1] = weight_dims[0]; // C_out
+    for (size_t i = 0; i < static_cast<size_t>(ndim); ++i) {
+        int input_size = input_dims[i + 2];
+        int kernel_size = kernel_shape[i];
+        int pad = i < pads.size() ? pads[i] : 0;
+        int stride = i < strides.size() ? strides[i] : 1;
+        int dilation = i < dilations.size() ? dilations[i] : 1;
+        int output_size = (input_size + 2 * pad - dilation * (kernel_size - 1) - 1) / stride + 1;
+        output_dims[i + 2] = output_size;
+    }
+    return {{{output_dims}}};
+}
+
+ConvTransposeObj::ConvTransposeObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
+                                   std::string auto_pad, const vector<int> &dilations,
+                                   int group, const vector<int> &pads, const vector<int> &strides,
+                                   const vector<int> &output_padding, const vector<int> &output_shape,
+                                   Tensor bias, ActType act)
+    : ConvBaseObj(graph, OpType::ConvTranspose, bias ? TensorVec{input, weight, bias} : TensorVec{input, weight}, output,
+                  auto_pad, dilations, group, vector<int>(weight->getDims().begin() + 2, weight->getDims().end()), pads, strides, act),
+      output_padding(output_padding), output_shape(output_shape) {}
+
+optional<vector<Shape>> ConvTransposeObj::inferShape(const TensorVec &inputs) {
+    // Implement ONNX ConvTranspose shape inference
+    // Simplified version
+    const auto &input = inputs[0];
+    const auto &weight = inputs[1];
+    auto input_dims = input->getDims();
+    auto weight_dims = weight->getDims();
+    int ndim = input_dims.size() - 2;
+    vector<int> output_dims(ndim + 2);
+    output_dims[0] = input_dims[0];
+    output_dims[1] = weight_dims[1] * group;
+    for (size_t i = 0; i < static_cast<size_t>(ndim); ++i) {
+        int input_size = input_dims[i + 2];
+        int kernel_size = kernel_shape[i];
+        int pad = i < pads.size() ? pads[i] : 0;
+        int stride = i < strides.size() ? strides[i] : 1;
+        int dilation = i < dilations.size() ? dilations[i] : 1;
+        int output_pad = i < output_padding.size() ? output_padding[i] : 0;
+        int output_size = (input_size - 1) * stride - 2 * pad + dilation * (kernel_size - 1) + output_pad + 1;
+        output_dims[i + 2] = output_size;
+    }
+    return {{{output_dims}}};
+}
+
+ConvBackwardFilterObj::ConvBackwardFilterObj(GraphObj *graph, Tensor inputX, Tensor diffY, Tensor diffW,
+                                             std::string auto_pad, const vector<int> &dilations,
+                                             int group, const vector<int> &pads, const vector<int> &strides,
+                                             Tensor bias, ActType act)
+    : ConvBaseObj(graph, OpType::ConvBackwardFilter, {inputX, diffY}, diffW,
+                  auto_pad, dilations, group, vector<int>(diffW->getDims().begin() + 2, diffW->getDims().end()), pads, strides, act) {}
+
+optional<vector<Shape>> ConvBackwardFilterObj::inferShape(const TensorVec &inputs) {
+    // Infer shape for diffW
+    const auto &inputX = inputs[0];
+    const auto &diffY = inputs[1];
+    auto input_dims = inputX->getDims();
+    auto diffY_dims = diffY->getDims();
+    vector<int> weight_dims;
+    weight_dims.push_back(diffY_dims[1]); // C_out
+    weight_dims.push_back(input_dims[1] / group); // C_in / group
+    for (size_t i = 0; i < kernel_shape.size(); ++i) {
+        weight_dims.push_back(kernel_shape[i]);
+    }
+    return {{{weight_dims}}};
+}
+
+ConvIntegerObj::ConvIntegerObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
+                               Tensor x_zero_point, Tensor w_zero_point,
+                               std::string auto_pad, const vector<int> &dilations,
+                               int group, const vector<int> &kernel_shape,
+                               const vector<int> &pads, const vector<int> &strides)
+    : ConvBaseObj(graph, OpType::ConvInteger, 
+                  x_zero_point ? (w_zero_point ? TensorVec{input, weight, x_zero_point, w_zero_point} : TensorVec{input, weight, x_zero_point}) : TensorVec{input, weight}, 
+                  output, auto_pad, dilations, group, kernel_shape.empty() ? vector<int>(weight->getDims().begin() + 2, weight->getDims().end()) : kernel_shape, pads, strides, ActType::None),
+      x_zero_point(x_zero_point), w_zero_point(w_zero_point) {}
+
+optional<vector<Shape>> ConvIntegerObj::inferShape(const TensorVec &inputs) {
+    // Similar to ConvObj but for integer
+    const auto &input = inputs[0];
+    const auto &weight = inputs[1];
+    auto input_dims = input->getDims();
+    auto weight_dims = weight->getDims();
+    int ndim = input_dims.size() - 2;
+    vector<int> output_dims(ndim + 2);
+    output_dims[0] = input_dims[0];
+    output_dims[1] = weight_dims[0];
+    for (size_t i = 0; i < static_cast<size_t>(ndim); ++i) {
+        int input_size = input_dims[i + 2];
+        int kernel_size = kernel_shape[i];
+        int pad = i < pads.size() ? pads[i] : 0;
+        int stride = i < strides.size() ? strides[i] : 1;
+        int dilation = i < dilations.size() ? dilations[i] : 1;
+        int output_size = (input_size + 2 * pad - dilation * (kernel_size - 1) - 1) / stride + 1;
+        output_dims[i + 2] = output_size;
+    }
+    return {{{output_dims}}};
 }
 
 vector<int> ConvBaseObj::getWorkloadVector() const {
-    return {type.underlying(), n, c, h, w, f, r, s, ph, pw, sh, sw, dh, dw};
-}
+    vector<int> result;
+    result.insert(result.end(), type.underlying());
+    result.insert(result.end(), inputs[0]->getDims().begin(), inputs[0]->getDims().end());
+    result.insert(result.end(), inputs[1]->getDims().begin(), inputs[1]->getDims().end());
+    result.insert(result.end(), inputs[2]->getDims().begin(), inputs[2]->getDims().end());
+    result.insert(result.end(), outputs[0]->getDims().begin(), outputs[0]->getDims().end());
+    result.insert(result.end(), outputs[1]->getDims().begin(), outputs[1]->getDims().end());
 
+    result.insert(result.end(), static_cast<int>(padding));
+    result.insert(result.end(), dilations.begin(), dilations.end());
+    result.insert(result.end(), group);
+    result.insert(result.end(), kernel_shape.begin(), kernel_shape.end());
+    result.insert(result.end(), pads.begin(), pads.end());
+    result.insert(result.end(), strides.begin(), strides.end());
+    return result;
+}
 vector<int> ConvBaseObj::getOpAttrVector() const {
-    // IT_TODO_HALT(); // should padding mode / ph+pw be in attrs?
-    return {type.underlying(), c, f, r, s, ph, pw, sh, sw, dh, dw};
-}
-
-void ConvObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0], c = input->getDims()[1], h = input->getDims()[2],
-    w = input->getDims()[3], f = weight->getDims()[0], r = weight->getDims()[2],
-    s = weight->getDims()[3];
-    if (mode == PaddingMode::Same) {
-        int oh = h / sh;
-        int ow = w / sw;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        ph = pw = 0;
-    }
-}
-
-ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
-                 int ph, int pw, int sh, int sw, int dh, int dw, Tensor bias,
-                 ActType act)
-    : ConvBaseObj(OpType::Conv, {input, weight}, output, ph, pw, sh, sw, dh, dw,
-                  input, weight, act) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
-    IT_ASSERT(checkValid(graph));
-}
-
-ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
-                 PaddingMode mode, int sh, int sw, int dh, int dw, Tensor bias,
-                 ActType act)
-    : ConvBaseObj(OpType::Conv, {input, weight}, output, mode, sh, sw, dh, dw,
-                  input, weight, act) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
-    IT_ASSERT(checkValid(graph));
-}
-
-optional<vector<Shape>> ConvObj::inferShape(const TensorVec &inputs) {
-    const auto &input = inputs[0], &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    h = input->getDims()[2];
-    w = input->getDims()[3];
-    f = weight->getDims()[0];
-    r = weight->getDims()[2];
-    s = weight->getDims()[3];
-    int on = n, oc = f;
-    int oh = 0, ow = 0;
-    // For NCHW+FCRS layout, C of input is divisable by C of weight
-    IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
-    // Set padding size
-    if (padding == PaddingMode::Other) {
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    } else if (padding == PaddingMode::Same) {
-        oh = h / sh;
-        ow = w / sw;
-        // ph = (h - oh * sh + (r - sh) * dh) / 2;
-        // pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (padding == PaddingMode::Valid) {
-        int ph = 0;
-        int pw = 0;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    }
-    return {{{on, oc, oh, ow}}};
-}
-
-void Conv3dObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    d = input->getDims()[2];
-    h = input->getDims()[3];
-    w = input->getDims()[4];
-    f = weight->getDims()[0];
-    q = weight->getDims()[2];
-    r = weight->getDims()[3];
-    s = weight->getDims()[4];
-    if (mode == PaddingMode::Same) {
-        int od = d / sd;
-        int oh = h / sh;
-        int ow = w / sw;
-        pd = (d - od * sd + (q - sd) * dd) / 2;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        pd = 0;
-        ph = 0;
-        pw = 0;
-    }
-}
-
-Conv3dObj::Conv3dObj(GraphObj *graph, Tensor input, Tensor weight,
-                     Tensor output, int pd, int ph, int pw, int sd, int sh,
-                     int sw, int dd, int dh, int dw, Tensor bias, ActType act)
-    : ConvBaseObj(OpType::Conv3d, {input, weight}, output, ph, pw, sh, sw, dh,
-                  dw, input, weight, act),
-      pd(pd), sd(sd), dd(dd) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
-    IT_ASSERT(checkValid(graph));
-}
-
-Conv3dObj::Conv3dObj(GraphObj *graph, Tensor input, Tensor weight,
-                     Tensor output, PaddingMode mode, int sd, int sh, int sw,
-                     int dd, int dh, int dw, Tensor bias, ActType act)
-    : ConvBaseObj(OpType::Conv3d, {input, weight}, output, mode, sh, sw, dh, dw,
-                  input, weight, act),
-      sd(sd), dd(dd) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
-    IT_ASSERT(checkValid(graph));
-}
-
-string Conv3dObj::toString() const {
-    std::ostringstream os;
-    os << type.toString() << "[" << getGuid() << "]";
-    os << "(";
-    if (inputs.size() == 2) {
-        os << vecToString(inputs[0]->getDims()) << ",";
-        os << vecToString(inputs[1]->getDims()) << ",";
-    }
-    os << "p=[" << pd << "," << ph << "," << pw << "],";
-    os << "s=[" << sd << "," << sh << "," << sw << "],";
-    os << "d=[" << dd << "," << dh << "," << dw << "],";
-    // os << "act=" << enum_to_underlying(act) << ",";
-    os << "input=" << inputs[0]->getGuid() << ",";
-    os << "weight=" << inputs[1]->getGuid() << ",";
-    os << "output=" << outputs[0]->getGuid() << ")";
-    return os.str();
-}
-
-optional<vector<Shape>> Conv3dObj::inferShape(const TensorVec &inputs) {
-    const auto &input = inputs[0];
-    const auto &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    d = input->getDims()[2];
-    h = input->getDims()[3];
-    w = input->getDims()[4];
-    f = weight->getDims()[0];
-    q = weight->getDims()[2];
-    r = weight->getDims()[3];
-    s = weight->getDims()[4];
-    int on = n;
-    int oc = f;
-    int od = 0;
-    int oh = 0;
-    int ow = 0;
-    // For NCDHW+FCQRS layout, C of input is divisable by C of weight.
-    IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
-    // Set padding size.
-    if (padding == PaddingMode::Other) {
-        od = (d - (q - sd) * dd + pd * 2) / sd;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    } else if (padding == PaddingMode::Same) {
-        od = d / sd;
-        oh = h / sh;
-        ow = w / sw;
-    } else if (padding == PaddingMode::Valid) {
-        int pd = 0;
-        int ph = 0;
-        int pw = 0;
-        od = (d - (q - sd) * dd + pd * 2) / sd;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    }
-    return {{{on, oc, od, oh, ow}}};
-}
-
-ConvTransposed2dObj::ConvTransposed2dObj(GraphObj *graph, Tensor input,
-                                         Tensor weight, Tensor output, int ph,
-                                         int pw, int sh, int sw, int dh, int dw,
-                                         int oph, int opw, int group,
-                                         Tensor bias, ActType act)
-    : ConvBaseObj(OpType::ConvTranspose, {input, weight}, output, ph, pw, sh,
-                  sw, dh, dw, output, weight, act),
-      oph(oph), opw(opw), group(group) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
-    IT_ASSERT(checkValid(graph));
-}
-
-ConvTransposed2dObj::ConvTransposed2dObj(GraphObj *graph, Tensor input,
-                                         Tensor weight, Tensor output,
-                                         PaddingMode mode, int sh, int sw,
-                                         int dh, int dw, int oph, int opw,
-                                         int group, Tensor bias, ActType act)
-    : ConvBaseObj(OpType::ConvTranspose, {input, weight}, output, mode, sh, sw,
-                  dh, dw, output, weight, act),
-      oph(oph), opw(opw), group(group) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
-    IT_ASSERT(checkValid(graph));
-}
-
-optional<vector<Shape>>
-ConvTransposed2dObj::inferShape(const TensorVec &inputs) {
-    const Tensor &input = inputs[0], &weight = inputs[1];
-    n = input->getDims()[0];
-    f = input->getDims()[1];
-    h = input->getDims()[2];
-    w = input->getDims()[3];
-    c = weight->getDims()[1];
-    r = weight->getDims()[2];
-    s = weight->getDims()[3];
-    IT_ASSERT(f == weight->getDims()[0]);
-
-    int on = n, oc = c * group;
-    int oh = 0, ow = 0;
-    oh = (h - 1) * sh - 2 * ph + dh * (r - 1) + oph + 1;
-    ow = (w - 1) * sw - 2 * pw + dw * (s - 1) + opw + 1;
-    return {{{on, oc, oh, ow}}};
-}
-
-void ConvTransposed2dObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0], f = input->getDims()[1], h = input->getDims()[2],
-    w = input->getDims()[3], c = weight->getDims()[1], r = weight->getDims()[2],
-    s = weight->getDims()[3];
-    if (mode == PaddingMode::Same) {
-        int oh = h / sh;
-        int ow = w / sw;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        ph = pw = 0;
-    }
-}
-
-void ConvBackwardFilterObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &inputX = inputs[0];
-    const Tensor &diffY = inputs[1];
-    n = inputX->getDims()[0], c = inputX->getDims()[1],
-    h = inputX->getDims()[2], w = inputX->getDims()[3], f = diffY->getDims()[0],
-    r = diffY->getDims()[2], s = diffY->getDims()[3];
-    if (mode == PaddingMode::Same) {
-        int oh = h / sh;
-        int ow = w / sw;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        ph = pw = 0;
-    }
-}
-
-ConvBackwardFilterObj::ConvBackwardFilterObj(GraphObj *graph, Tensor inputX,
-                                             Tensor diffY, Tensor diffW, int ph,
-                                             int pw, int sh, int sw, int dh,
-                                             int dw, Tensor bias, ActType act)
-    : ConvBaseObj(OpType::Conv, {inputX, diffY}, diffW, ph, pw, sh, sw, dh, dw,
-                  inputX, diffY),
-      act(act) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
-    IT_ASSERT(checkValid(graph));
-}
-
-ConvBackwardFilterObj::ConvBackwardFilterObj(GraphObj *graph, Tensor inputX,
-                                             Tensor diffY, Tensor diffW,
-                                             PaddingMode mode, int sh, int sw,
-                                             int dh, int dw, Tensor bias,
-                                             ActType act)
-    : ConvBaseObj(OpType::Conv, {inputX, diffY}, diffW, mode, sh, sw, dh, dw,
-                  inputX, diffY),
-      act(act) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
-    IT_ASSERT(checkValid(graph));
-}
-
-optional<vector<Shape>>
-ConvBackwardFilterObj::inferShape(const TensorVec &inputs) {
-    const auto &inputX = inputs[0], &diffY = inputs[1];
-    n = inputX->getDims()[0];
-    c = inputX->getDims()[1];
-    h = inputX->getDims()[2];
-    w = inputX->getDims()[3];
-    f = diffY->getDims()[0];
-    r = diffY->getDims()[2];
-    s = diffY->getDims()[3];
-    int on = n, oc = f;
-    int oh = 0, ow = 0;
-    // For NCHW+FCRS layout, C of input is divisable by C of weight
-    IT_ASSERT(inputX->getDims()[1] % diffY->getDims()[1] == 0);
-    // Set padding size
-    if (padding == PaddingMode::Other) {
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    } else if (padding == PaddingMode::Same) {
-        oh = h / sh;
-        ow = w / sw;
-        // ph = (h - oh * sh + (r - sh) * dh) / 2;
-        // pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (padding == PaddingMode::Valid) {
-        int ph = 0;
-        int pw = 0;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    }
-    return {{{on, oc, oh, ow}}};
-}
-
-ConvTransposed2dNHWCObj::ConvTransposed2dNHWCObj(GraphObj *graph, Tensor input,
-                                                 Tensor weight, Tensor output,
-                                                 int ph, int pw, int sh, int sw,
-                                                 int dh, int dw, int oph,
-                                                 int opw, int group,
-                                                 Tensor bias, ActType act)
-    : ConvBaseObj(OpType::ConvTransNHWC, {input, weight}, output, ph, pw, sh,
-                  sw, dh, dw, output, weight, act),
-      oph(oph), opw(opw), group(group) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
-    IT_ASSERT(checkValid(graph));
-}
-
-ConvTransposed2dNHWCObj::ConvTransposed2dNHWCObj(GraphObj *graph, Tensor input,
-                                                 Tensor weight, Tensor output,
-                                                 PaddingMode mode, int sh,
-                                                 int sw, int dh, int dw,
-                                                 int oph, int opw, int group,
-                                                 Tensor bias, ActType act)
-    : ConvBaseObj(OpType::ConvTranspose, {input, weight}, output, mode, sh, sw,
-                  dh, dw, output, weight, act),
-      oph(oph), opw(opw), group(group) {
-    if (bias)
-        IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
-    IT_ASSERT(checkValid(graph));
-}
-
-optional<vector<Shape>>
-ConvTransposed2dNHWCObj::inferShape(const TensorVec &inputs) {
-    const Tensor &input = inputs[0], &weight = inputs[1];
-    n = input->getDims()[0];
-    f = input->getDims()[3];
-    h = input->getDims()[1];
-    w = input->getDims()[2];
-    c = weight->getDims()[3];
-    r = weight->getDims()[1];
-    s = weight->getDims()[2];
-    IT_ASSERT(f == weight->getDims()[0]);
-
-    int on = n, oc = c * group;
-    int oh = 0, ow = 0;
-    oh = (h - 1) * sh - 2 * ph + dh * (r - 1) + oph + 1;
-    ow = (w - 1) * sw - 2 * pw + dw * (s - 1) + opw + 1;
-    return {{{on, oh, ow, oc}}};
-}
-
-void ConvTransposed2dNHWCObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0], f = input->getDims()[3], h = input->getDims()[1],
-    w = input->getDims()[2], c = weight->getDims()[3], r = weight->getDims()[1],
-    s = weight->getDims()[2];
-    if (mode == PaddingMode::Same) {
-        int oh = h / sh;
-        int ow = w / sw;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        ph = pw = 0;
-    }
+    vector<int> result;
+    result.insert(result.end(), type.underlying());
+    result.insert(result.end(), pads.begin(), pads.end());
+    result.insert(result.end(), strides.begin(), strides.end());
+    result.insert(result.end(), dilations.begin(), dilations.end());
+    return result;
 }
 
 } // namespace infini
