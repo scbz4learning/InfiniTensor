@@ -39,6 +39,7 @@ const char *OpType::toString() const {
         CASE(ConcatFromSequence);
         CASE(ConstantOfShape);
         CASE(Conv);
+        CASE(Conv3d);
         CASE(ConvInteger);
         CASE(ConvTranspose);
         CASE(Cos);
@@ -198,6 +199,8 @@ const char *OpType::toString() const {
         CASE(G2BMM);
         CASE(GBMM);
         CASE(MemBound);
+        // TODO
+        CASE(ConvTransNHWC);
         CASE(ConvBackwardFilter);
         CASE(ReluBackward);
         CASE(SigmoidBackward);
@@ -276,7 +279,7 @@ bool OpType::isGlobalPool() const {
 
 bool OpType::isMatMulOrConv() const {
     static const std::unordered_set<decltype(type)> set{
-        Conv,        ConvInteger,   ConvTranspose, DeformConv,
+        Conv,        Conv3d, ConvInteger,   ConvTranspose, DeformConv,
         QLinearConv, MatMul, MatMulInteger, QLinearMatMul,
     };
 

@@ -122,64 +122,27 @@ class OnnxStub:
                         "dilations": [1, 1],
                         "pads": [0, 0, 0, 0],
                         "strides": [1, 1],
+                        "group": 1,
+                        "auto_pad": "NOTSET",
                     },
                 )
-                (d, p, s) = (
-                    attributes[name] for name in ["dilations", "pads", "strides"]
-                )
-                if p[0] != p[2] or p[1] != p[3]:
-                    adapt = "{}-adapt".format(node.output[0])
-                    tensors[adapt] = self.handler.pad(
-                        tensors[node.input[0]], None, p, [-2, -1]
-                    )
-                    p = [0, 0, 0, 0]
-                else:
-                    adapt = node.input[0]
+                
+                input_tensor = tensors[node.input[0]]
+                weight_tensor = tensors[node.input[1]]
+                bias_tensor = tensors.get(node.input[2]) if len(node.input) > 2 else None
+                output_tensor = tensors.get(node.output[0])
 
-                if len(node.input) > 2:
-                    bias = "{}-bias".format(node.output[0])
-                    reshape = "{}-reshape".format(node.output[0])
-                    tensors[bias] = self.handler.conv(
-                        tensors[adapt],
-                        tensors[node.input[1]],
-                        None,
-                        p[0],
-                        p[1],
-                        s[0],
-                        s[1],
-                        d[0],
-                        d[1],
-                    )
-                    tensors[reshape] = self.handler.reshape(
-                        tensors[node.input[2]],
-                        None,
-                        [
-                            1,
-                            reduce(
-                                lambda acc, x: acc * x,
-                                tensors[node.input[2]].shape(),
-                            ),
-                            1,
-                            1,
-                        ],
-                    )
-                    tensors[node.output[0]] = self.handler.add(
-                        tensors[bias],
-                        tensors[reshape],
-                        tensors.get(node.output[0]),
-                    )
-                else:
-                    tensors[node.output[0]] = self.handler.conv(
-                        tensors[adapt],
-                        tensors[node.input[1]],
-                        tensors.get(node.output[0]),
-                        p[0],
-                        p[1],
-                        s[0],
-                        s[1],
-                        d[0],
-                        d[1],
-                    )
+                tensors[node.output[0]] = self.handler.conv(
+                    input=input_tensor,
+                    weight=weight_tensor,
+                    bias=bias_tensor,
+                    output=output_tensor,
+                    auto_pad=attributes["auto_pad"],
+                    dilations=attributes["dilations"],
+                    group=attributes["group"],
+                    pads=attributes["pads"],
+                    strides=attributes["strides"],
+                )
             elif node.op_type == "Elu":
                 attributes = _parse_attribute(node, {"alpha": 1.0})
                 alpha = attributes["alpha"]
@@ -193,70 +156,29 @@ class OnnxStub:
                         "dilations": [1, 1],
                         "pads": [0, 0, 0, 0],
                         "strides": [1, 1],
+                        "group": 1,
                         "output_padding": [0, 0],
+                        "auto_pad": "NOTSET",
                     },
                 )
-                (d, p, s, op) = (
-                    attributes[name]
-                    for name in ["dilations", "pads", "strides", "output_padding"]
-                )
-                if p[0] != p[2] or p[1] != p[3]:
-                    adapt = "{}-adapt".format(node.output[0])
-                    tensors[adapt] = self.handler.pad(
-                        tensors[node.input[0]], None, p, [-2, -1]
-                    )
-                    p = [0, 0, 0, 0]
-                else:
-                    adapt = node.input[0]
 
-                if len(node.input) > 2:
-                    bias = "{}-bias".format(node.output[0])
-                    reshape = "{}-reshape".format(node.output[0])
-                    tensors[bias] = self.handler.convTransposed2d(
-                        tensors[adapt],
-                        tensors[node.input[1]],
-                        None,
-                        p[0],
-                        p[1],
-                        s[0],
-                        s[1],
-                        d[0],
-                        d[1],
-                        op[0],
-                        op[1],
-                    )
-                    tensors[reshape] = self.handler.reshape(
-                        tensors[node.input[2]],
-                        None,
-                        [
-                            1,
-                            reduce(
-                                lambda acc, x: acc * x,
-                                tensors[node.input[2]].shape(),
-                            ),
-                            1,
-                            1,
-                        ],
-                    )
-                    tensors[node.output[0]] = self.handler.add(
-                        tensors[bias],
-                        tensors[reshape],
-                        tensors.get(node.output[0]),
-                    )
-                else:
-                    tensors[node.output[0]] = self.handler.convTransposed2d(
-                        tensors[adapt],
-                        tensors[node.input[1]],
-                        tensors.get(node.output[0]),
-                        p[0],
-                        p[1],
-                        s[0],
-                        s[1],
-                        d[0],
-                        d[1],
-                        op[0],
-                        op[1],
-                    )
+                input_tensor = tensors[node.input[0]]
+                weight_tensor = tensors[node.input[1]]
+                bias_tensor = tensors.get(node.input[2]) if len(node.input) > 2 else None
+                output_tensor = tensors.get(node.output[0])
+
+                tensors[node.output[0]] = self.handler.convTransposed2d(
+                    input=input_tensor,
+                    weight=weight_tensor,
+                    bias=bias_tensor,
+                    output=output_tensor,
+                    auto_pad=attributes["auto_pad"],
+                    dilations=attributes["dilations"],
+                    group=attributes["group"],
+                    pads=attributes["pads"],
+                    strides=attributes["strides"],
+                    output_padding=attributes["output_padding"],
+                )
             elif node.op_type == "MatMul":
                 tensors[node.output[0]] = self.handler.matmul(
                     tensors[node.input[0]],  # input
@@ -1232,34 +1154,39 @@ class OnnxStub:
                 for (i, it) in enumerate(op.outputs())
             ]
             if ty == backend.OpTypeId.Conv:
-                ph, pw, dh, dw, sh, sw = backend.conv_attrs_of(op)
+                pads, strides, dilations, group = backend.conv_attrs_of(op)
+                auto_pad = backend.conv_padding_mode_of(op)
                 ctx.push_node(
                     make_node(
                         ty.name,
                         inputs,
                         outputs,
                         name,
-                        pads=[ph, pw, ph, pw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        group=op.inputs()[0].shape()[1] // op.inputs()[1].shape()[1],
+                        pads=pads,
+                        strides=strides,
+                        dilations=dilations,
+                        group=group,
+                        auto_pad=auto_pad,
                     )
                 )
             elif ty == backend.OpTypeId.Elu:
                 alpha = backend.elu_alpha_of(op)
                 ctx.push_node(make_node("Elu", inputs, outputs, name, alpha=alpha))
             elif ty == backend.OpTypeId.ConvTranspose:
-                ph, pw, sh, sw, dh, dw, oph, opw = backend.conv_trans_attrs_of(op)
+                pads, strides, dilations, group, output_padding = backend.conv_trans_attrs_of(op)
+                auto_pad = backend.conv_padding_mode_of(op)
                 ctx.push_node(
                     make_node(
                         ty.name,
                         inputs,
                         outputs,
                         name,
-                        pads=[ph, pw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        output_padding=[oph, opw],
+                        pads=pads,
+                        strides=strides,
+                        dilations=dilations,
+                        group=group,
+                        output_padding=output_padding,
+                        auto_pad=auto_pad,
                     )
                 )
             elif ty == backend.OpTypeId.MatMul:

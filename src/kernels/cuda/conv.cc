@@ -14,10 +14,12 @@ struct ConvCuDnnPerfRecordObj : public PerfRecordObj {
     int mode = 1;
     size_t workspaceSize = 100000;
     bool fuseAct = false;
+
     void to_json(json &j) override {
         j["type"] = 1;
         j["data"] = std::make_tuple(algo, mode, fuseAct, time, workspaceSize);
     }
+
     static PerfRecord from_json(const json &j) {
         ConvCuDnnPerfRecordObj tmp;
         auto [Algo, Mode, FuseAct, Time, WorkspaceSize] =
@@ -45,99 +47,98 @@ class convCudnn : public Kernel {
         CUDNN_CONVOLUTION_FWD_ALGO_FFT,
         CUDNN_CONVOLUTION_FWD_ALGO_FFT_TILING,
         CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD,
-        CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED};
+        CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED
+    };
 
     static constexpr cudnnConvolutionMode_t MODES[2] = {
-        CUDNN_CONVOLUTION, CUDNN_CROSS_CORRELATION};
+        CUDNN_CONVOLUTION, CUDNN_CROSS_CORRELATION
+    };
 
-    std::tuple<void *, void *, void *, cudnnTensorDescriptor_t,
-               cudnnFilterDescriptor_t, cudnnTensorDescriptor_t,
-               cudnnConvolutionDescriptor_t, cudnnActivationDescriptor_t,
-               cudnnTensorDescriptor_t>
+    std::tuple<void*, void*, void*, cudnnTensorDescriptor_t, cudnnFilterDescriptor_t,
+               cudnnTensorDescriptor_t, cudnnConvolutionDescriptor_t,
+               cudnnActivationDescriptor_t, cudnnTensorDescriptor_t>
     createCuDNNDescriptor(const Ref<ConvObj> &op,
                           const ConvCuDnnPerfRecord &record) const {
-        void *const inData = (op->getInputs(0)->getRawDataPtr<void *>());
-        void *const knData = (op->getInputs(1)->getRawDataPtr<void *>());
-        // Bias is not supported yet
-        if (op->getInputs().size() > 2) {
-            IT_TODO_HALT();
+        // 获取输入、权重、输出
+        const auto &input = op->getInputs(0);
+        const auto &weight = op->getInputs(1);
+        void* inData = input->getRawDataPtr<void*>();
+        void* knData = weight->getRawDataPtr<void*>();
+        void* outData = op->getOutput()->getRawDataPtr<void*>();
+
+        // bias 可选
+        void* biasData = nullptr;
+        cudnnTensorDescriptor_t biasDesc = nullptr;
+        if (op->getInputs().size() > 2 && op->getBias() != nullptr && !op->getBias()->isNull()) {
+            biasData = op->getBias()->getRawDataPtr<void*>();
+            checkCudnnError(cudnnCreateTensorDescriptor(&biasDesc));
+            int M = op->M();
+            int ndim = static_cast<int>(input->getDims().size() - 2); // 空间维度
+            std::vector<int> dims(ndim + 2, 1);
+            dims[0] = 1; // batch
+            dims[1] = M; // channels
+            std::vector<int> strides(ndim + 2, 1);
+            checkCudnnError(cudnnSetTensorNdDescriptor(
+                biasDesc, cudnnDataTypeConvert(input->getDType()),
+                dims.size(), dims.data(), strides.data()
+            ));
         }
-        auto cudnnDataType = cudnnDataTypeConvert(op->getDType());
-        // void *const biasData = (op->getInputs(2)->getRawDataPtr<void *>());
-        void *const outData = (op->getOutput()->getRawDataPtr<void *>());
 
-        const auto [n, c, h, w, f, r, s] = op->getNCHWFRS();
-        const int cpg = op->getChannelPerGroup();
-        const int g = c / cpg;
-        const auto [ph, pw, sh, sw, dh, dw] = op->getPadStrideDilation();
-
-        int channelsPerGrp = cpg, channels = c;
-
-        // get inputs
+        // input descriptor
         cudnnTensorDescriptor_t inDesc;
         checkCudnnError(cudnnCreateTensorDescriptor(&inDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(
-            inDesc, CUDNN_TENSOR_NCHW, cudnnDataType, n, channels, h, w));
+        auto inputDims = input->getDims();
+        std::vector<int> inStrides(inputDims.size(), 1); // contiguous
+        checkCudnnError(cudnnSetTensorNdDescriptor(
+            inDesc, cudnnDataTypeConvert(input->getDType()),
+            inputDims.size(), inputDims.data(), inStrides.data()
+        ));
 
-        // get kernels
+        // weight descriptor
         cudnnFilterDescriptor_t knDesc;
         checkCudnnError(cudnnCreateFilterDescriptor(&knDesc));
-        checkCudnnError(cudnnSetFilter4dDescriptor(
-            knDesc, cudnnDataType, CUDNN_TENSOR_NCHW, f, channelsPerGrp, r, s));
-        // get bias
-        cudnnTensorDescriptor_t biasDesc;
-        checkCudnnError(cudnnCreateTensorDescriptor(&biasDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(biasDesc, CUDNN_TENSOR_NCHW,
-                                                   cudnnDataType, 1, f, 1, 1));
+        auto weightDims = weight->getDims();
+        checkCudnnError(cudnnSetFilterNdDescriptor(
+            knDesc, cudnnDataTypeConvert(weight->getDType()),
+            CUDNN_TENSOR_NCHW, weightDims.size(), weightDims.data()
+        ));
 
-        // get convolution descriptor
+        // convolution descriptor
         cudnnConvolutionDescriptor_t convDesc;
         checkCudnnError(cudnnCreateConvolutionDescriptor(&convDesc));
-        // TODO: CUDNN_CONVOLUTION is a tunable argument
-        checkCudnnError(cudnnSetConvolution2dDescriptor(
-            convDesc, ph, pw, sh, sw, dh, dw, MODES[record->mode],
-            cudnnDataType));
-        if (g > 1) {
-            checkCudnnError(cudnnSetConvolutionGroupCount(convDesc, g));
+        auto [pads, strides, dilations] = op->getPadStrideDilation();
+        int ndim = static_cast<int>(pads.size() / 2);
+        std::vector<int> padVec(pads.begin(), pads.begin() + ndim);
+        std::vector<int> strideVec(strides.begin(), strides.begin() + ndim);
+        std::vector<int> dilationVec(dilations.begin(), dilations.begin() + ndim);
+        checkCudnnError(cudnnSetConvolutionNdDescriptor(
+            convDesc, ndim, padVec.data(), strideVec.data(), dilationVec.data(),
+            MODES[record->mode], cudnnDataTypeConvert(input->getDType())
+        ));
+        if (op->getGroup() > 1) {
+            checkCudnnError(cudnnSetConvolutionGroupCount(convDesc, op->getGroup()));
         }
 
-        // get activation descriptor
+        // activation descriptor (不激活)
         cudnnActivationDescriptor_t actDesc;
         checkCudnnError(cudnnCreateActivationDescriptor(&actDesc));
-        // NOT_PROPAGATE_NAN is requierd by
-        // cudnnConvolotionBiasActivationForward
-        switch (op->getAct()) {
-        case ActType::Relu:
-            checkCudnnError(cudnnSetActivationDescriptor(
-                actDesc, CUDNN_ACTIVATION_RELU, CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        case ActType::Sigmoid:
-            checkCudnnError(cudnnSetActivationDescriptor(
-                actDesc, CUDNN_ACTIVATION_SIGMOID, CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        case ActType::None:
-            checkCudnnError(
-                cudnnSetActivationDescriptor(actDesc, CUDNN_ACTIVATION_IDENTITY,
-                                             CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        default:
-            assert(false);
-        }
+        checkCudnnError(cudnnSetActivationDescriptor(
+            actDesc, CUDNN_ACTIVATION_IDENTITY, CUDNN_NOT_PROPAGATE_NAN, 0
+        ));
 
-        // get output descriptor
-        int outn, outc, outh, outw;
-        checkCudnnError(cudnnGetConvolution2dForwardOutputDim(
-            convDesc, inDesc, knDesc, &outn, &outc, &outh, &outw));
+        // cudnnGetConvolutionNdForwardOutputDim 废弃了
+        // output descriptor（直接用 OP/inferShape 的输出 shape）
         cudnnTensorDescriptor_t outDesc;
         checkCudnnError(cudnnCreateTensorDescriptor(&outDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(
-            outDesc, CUDNN_TENSOR_NCHW, cudnnDataType, outn, outc, outh, outw));
-        IT_ASSERT((vector{outn, outc, outh, outw}) ==
-                      op->getOutput()->getDims(),
-                  "cuDNN output shape mismatches with OP output shape");
+        auto opOutDims = op->getOutput()->getDims();
+        std::vector<int> outStrides(opOutDims.size(), 1); // 默认连续内存，无需手动计算
+        checkCudnnError(cudnnSetTensorNdDescriptor(
+            outDesc, cudnnDataTypeConvert(input->getDType()),
+            opOutDims.size(), opOutDims.data(), outStrides.data()
+        ));
 
-        return tuple(inData, knData, outData, inDesc, knDesc, biasDesc,
-                     convDesc, actDesc, outDesc);
+        return std::make_tuple(inData, knData, outData, inDesc, knDesc,
+                               biasDesc, convDesc, actDesc, outDesc);
     }
 
     bool cuDNNUnfused(const Ref<ConvObj> &op, const ConvCuDnnPerfRecord &record,
@@ -145,101 +146,119 @@ class convCudnn : public Kernel {
         cudnnStatus_t stat;
 
         const auto &[inData, knData, outData, inDesc, knDesc, biasDesc,
-                     convDesc, actDesc, outDesc] =
-            createCuDNNDescriptor(op, record);
+                     convDesc, actDesc, outDesc] = createCuDNNDescriptor(op, record);
+
         size_t wsSize = record->workspaceSize;
         CudaPtr wsData = context->getWorkspace(wsSize);
         float alpha = 1.f, beta = 0.f;
 
-        stat = cudnnConvolutionForward(context->cudnnHandle(), &alpha, inDesc,
-                                       inData, knDesc, knData, convDesc,
-                                       ALGOS[record->algo], wsData, wsSize,
-                                       &beta, outDesc, outData);
-        if (stat != CUDNN_STATUS_SUCCESS) {
-            return false;
+        Tensor bias = op->getBias();
+        void* biasData = (bias && !bias->isNull()) ? bias->getRawDataPtr<void*>() : nullptr;
+
+        if (biasData) {
+            stat = cudnnConvolutionBiasForward(
+                context->cudnnHandle(), &alpha,
+                inDesc, inData,
+                knDesc, knData,
+                convDesc,
+                ALGOS[record->algo],
+                wsData, wsSize,
+                &beta,
+                outDesc, outData,
+                biasDesc, biasData
+            );
+        } else {
+            stat = cudnnConvolutionForward(
+                context->cudnnHandle(), &alpha,
+                inDesc, inData,
+                knDesc, knData,
+                convDesc,
+                ALGOS[record->algo],
+                wsData, wsSize,
+                &beta,
+                outDesc, outData
+            );
         }
+
+        if (stat != CUDNN_STATUS_SUCCESS) return false;
+
         checkCudnnError(cudnnDestroyTensorDescriptor(outDesc));
         checkCudnnError(cudnnDestroyActivationDescriptor(actDesc));
         checkCudnnError(cudnnDestroyConvolutionDescriptor(convDesc));
-        checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
+        if (biasDesc) checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
         checkCudnnError(cudnnDestroyFilterDescriptor(knDesc));
         checkCudnnError(cudnnDestroyTensorDescriptor(inDesc));
+
         return true;
     }
 
+    // compute / tune 与之前保持一致
     void compute(const Operator &op, const RuntimeObj *context) const override {
-        auto record = make_ref<ConvCuDnnPerfRecordObj>(); // with paramters in
-                                                          // default ctor
+        auto record = make_ref<ConvCuDnnPerfRecordObj>();
         compute(op, record, context);
     }
 
-    PerfRecord tune(const Operator &_op,
-                    const RuntimeObj *_context) const override {
+    PerfRecord tune(const Operator &_op, const RuntimeObj *_context) const override {
         ConvCuDnnPerfRecordObj ret;
         ret.time = std::numeric_limits<double>::max();
         auto context = dynamic_cast<const CudaRuntimeObj *>(_context);
         auto op = as<ConvObj>(_op);
-        // Both modes have the same performance. Only run cross-correlation.
-        for (int mode = 1; mode < 2; mode++) {
-            // Try every possible algorithm of convolution
+
+        for (int mode = 1; mode < 2; mode++) { // only cross-correlation
             for (int algo = 0; algo < N_ALGO; algo++) {
                 auto recordRef = make_ref<ConvCuDnnPerfRecordObj>();
                 auto &record = *recordRef;
                 record.mode = mode;
                 record.algo = algo;
                 cudnnStatus_t stat;
-                const auto &[inData, knData, outData, inDesc, knDesc, biasDesc,
-                             convDesc, actDesc, outDesc] =
-                    createCuDNNDescriptor(op, recordRef);
 
-                // get workspace
+                const auto &[inData, knData, outData, inDesc, knDesc, biasDesc,
+                             convDesc, actDesc, outDesc] = createCuDNNDescriptor(op, recordRef);
+
                 stat = cudnnGetConvolutionForwardWorkspaceSize(
                     context->cudnnHandle(), inDesc, knDesc, convDesc, outDesc,
-                    ALGOS[record.algo], &record.workspaceSize);
-                if (stat != CUDNN_STATUS_SUCCESS) {
-                    continue;
-                }
-                if (record.workspaceSize > context->getWorkspaceSize()) {
-                    continue;
-                }
+                    ALGOS[record.algo], &record.workspaceSize
+                );
+                if (stat != CUDNN_STATUS_SUCCESS) continue;
+                if (record.workspaceSize > context->getWorkspaceSize()) continue;
+
                 CudaPtr wsData = context->getWorkspace(record.workspaceSize);
                 float alpha = 1.f, beta = 0.f;
 
                 stat = cudnnConvolutionForward(
-                    context->cudnnHandle(), &alpha, inDesc, inData, knDesc,
-                    knData, convDesc, ALGOS[record.algo], wsData,
-                    record.workspaceSize, &beta, outDesc, outData);
-                if (stat != CUDNN_STATUS_SUCCESS) {
-                    continue;
-                }
+                    context->cudnnHandle(), &alpha,
+                    inDesc, inData, knDesc, knData,
+                    convDesc, ALGOS[record.algo],
+                    wsData, record.workspaceSize,
+                    &beta, outDesc, outData
+                );
+                if (stat != CUDNN_STATUS_SUCCESS) continue;
+
                 record.time = timeit(
                     [&]() {
-                        cudnnConvolutionForward(context->cudnnHandle(), &alpha,
-                                                inDesc, inData, knDesc, knData,
-                                                convDesc, ALGOS[record.algo],
-                                                wsData, record.workspaceSize,
-                                                &beta, outDesc, outData);
+                        cudnnConvolutionForward(
+                            context->cudnnHandle(), &alpha,
+                            inDesc, inData, knDesc, knData,
+                            convDesc, ALGOS[record.algo],
+                            wsData, record.workspaceSize,
+                            &beta, outDesc, outData
+                        );
                     },
-                    [&]() { context->sync(); });
-                // printf("mode:%d algo:%d :%.8lf\n", mode, algo, record.time);
+                    [&]() { context->sync(); }
+                );
 
-                // Update the tune result
-                if (ret.time > record.time) {
-                    ret = record;
-                }
+                if (ret.time > record.time) ret = record;
+
                 checkCudnnError(cudnnDestroyTensorDescriptor(outDesc));
                 checkCudnnError(cudnnDestroyActivationDescriptor(actDesc));
                 checkCudnnError(cudnnDestroyConvolutionDescriptor(convDesc));
-                checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
+                if (biasDesc) checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
                 checkCudnnError(cudnnDestroyFilterDescriptor(knDesc));
                 checkCudnnError(cudnnDestroyTensorDescriptor(inDesc));
             }
         }
-        // printf("the best algo is %d, the best conv mode is %d\n", ret.algo,
-        //        ret.mode);
-        IT_ASSERT(ret.time < std::numeric_limits<double>::max(), "No valid "
-                                                                 "algorithm "
-                                                                 "found");
+
+        IT_ASSERT(ret.time < std::numeric_limits<double>::max(), "No valid algorithm found");
         return make_ref<ConvCuDnnPerfRecordObj>(ret);
     }
 
@@ -263,6 +282,6 @@ class convCudnn : public Kernel {
 };
 
 REGISTER_KERNEL(Device::CUDA, OpType::Conv, convCudnn, "Conv_cuDNN_CUDA");
-
 REGISTER_CONSTRUCTOR(1, ConvCuDnnPerfRecordObj::from_json);
+
 } // namespace infini

@@ -191,21 +191,34 @@ static Ref<ASCENDRuntimeObj> ascend_runtime() {
 static Ref<RuntimeObj> intelcpu_runtime() { return make_ref<MklRuntimeObj>(); }
 #endif
 
-static std::tuple<int, int, int, int, int, int> conv_attrs_of(Operator op) {
+static std::tuple<vector<int>, vector<int>, vector<int>, int> conv_attrs_of(Operator op) {
     IT_ASSERT(op->getOpType() == OpType::Conv);
     auto conv = dynamic_cast<const ConvObj *>(op.get());
-    return std::make_tuple(conv->getPh(), conv->getPw(), conv->getDh(),
-                           conv->getDw(), conv->getSh(), conv->getSw());
+    return std::make_tuple(conv->getPads(), conv->getStrides(), conv->getDilations(), conv->getGroup());
 }
 
-static std::tuple<int, int, int, int, int, int, int, int>
+static std::tuple<vector<int>, vector<int>, vector<int>, int, vector<int>>
 conv_trans_attrs_of(Operator op) {
     IT_ASSERT(op->getOpType() == OpType::ConvTranspose);
-    auto conv = dynamic_cast<const ConvTransposed2dObj *>(op.get());
-    auto [oph, opw] = conv->getOutputPadding();
-    return std::make_tuple(conv->getPh(), conv->getPw(), conv->getDh(),
-                           conv->getDw(), conv->getSh(), conv->getSw(), oph,
-                           opw);
+    auto conv = dynamic_cast<const ConvTransposeObj *>(op.get());
+    return std::make_tuple(conv->getPads(), conv->getStrides(), conv->getDilations(), conv->getGroup(), conv->getOutputPadding());
+}
+
+static std::string conv_padding_mode_of(Operator op) {
+    IT_ASSERT(op->getOpType() == OpType::Conv || op->getOpType() == OpType::ConvTranspose);
+    auto conv = dynamic_cast<const ConvBaseObj *>(op.get());
+    switch (conv->getPaddingMode()) {
+        case ConvBaseObj::PaddingMode::NOTSET:
+            return "NOTSET";
+        case ConvBaseObj::PaddingMode::SAME_UPPER:
+            return "SAME_UPPER";
+        case ConvBaseObj::PaddingMode::SAME_LOWER:
+            return "SAME_LOWER";
+        case ConvBaseObj::PaddingMode::VALID:
+            return "VALID";
+        default:
+            return "NOTSET";
+    }
 }
 
 static std::tuple<bool, bool> matmul_attrs_of(Operator op) {
@@ -371,6 +384,7 @@ void export_functions(py::module &m) {
 #endif
         .FUNCTION(conv_attrs_of)
         .FUNCTION(conv_trans_attrs_of)
+        .FUNCTION(conv_padding_mode_of)
         .FUNCTION(matmul_attrs_of)
         .FUNCTION(batch_norm_attrs_of)
         .FUNCTION(pool_attrs_of)
@@ -531,10 +545,33 @@ void init_graph_builder(py::module &m) {
              policy::reference);
     py::class_<Handler>(m, "GraphHandler")
         .def(py::init<Runtime>())
-        .def("elu", &Handler::elu, policy::move)
-        .def("tensor", &Handler::tensor, policy::move)
-        .def("conv", &Handler::conv, policy::move)
-        .def("convTransposed2d", &Handler::convTransposed2d, policy::move)
+        .def("conv", &Handler::conv,
+             py::arg("input"),
+             py::arg("weight"),
+             py::arg("bias"),
+             py::arg("output") = nullptr,
+             py::arg("auto_pad") = "NOTSET",
+             py::arg("dilations") = std::vector<int>{},
+             py::arg("group") = 1,
+             py::arg("kernel_shape") = std::vector<int>{},
+             py::arg("pads") = std::vector<int>{},
+             py::arg("strides") = std::vector<int>{},
+             py::arg("act") = ActType::None,
+             policy::move)
+        .def("convTransposed", &Handler::convTransposed,
+             py::arg("input"),
+             py::arg("weight"),
+             py::arg("bias"),
+             py::arg("output") = nullptr,
+             py::arg("auto_pad") = "NOTSET",
+             py::arg("dilations") = std::vector<int>{},
+             py::arg("group") = 1,
+             py::arg("pads") = std::vector<int>{},
+             py::arg("strides") = std::vector<int>{},
+             py::arg("output_padding") = std::vector<int>{},
+             py::arg("output_shape") = std::vector<int>{},
+             py::arg("act") = ActType::None,
+             policy::move)
         .def("matmul", &Handler::matmul, policy::move)
         .def("batchNormalization", &Handler::batchNormalization, policy::move)
         .def("layerNormalization", &Handler::layerNormalization, policy::move)

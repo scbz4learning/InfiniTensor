@@ -166,40 +166,40 @@ optional<vector<Shape>> ConvTransposeObj::inferShape(const TensorVec &inputs) {
     return {{{output_dims}}};
 }
 
-ConvIntegerObj::ConvIntegerObj(GraphObj *graph, Tensor input, Tensor weight, Tensor bias, Tensor output,
-                               Tensor x_zero_point, Tensor w_zero_point,
-                               std::string auto_pad, const vector<int> &dilations,
-                               int group, const vector<int> &kernel_shape,
-                               const vector<int> &pads, const vector<int> &strides,
-                               ActType act)
-    : ConvBaseObj(graph, OpType::ConvInteger, TensorVec{input, weight, bias, x_zero_point, w_zero_point},
-                  output, auto_pad, dilations, group,
-                  kernel_shape.empty() ? vector<int>(weight->getDims().begin() + 2, weight->getDims().end())
-                                       : kernel_shape,
-                  pads, strides, act),
-      x_zero_point(x_zero_point), w_zero_point(w_zero_point) {}
+// ConvIntegerObj::ConvIntegerObj(GraphObj *graph, Tensor input, Tensor weight, Tensor bias, Tensor output,
+//                                Tensor x_zero_point, Tensor w_zero_point,
+//                                std::string auto_pad, const vector<int> &dilations,
+//                                int group, const vector<int> &kernel_shape,
+//                                const vector<int> &pads, const vector<int> &strides,
+//                                ActType act)
+//     : ConvBaseObj(graph, OpType::ConvInteger, TensorVec{input, weight, bias, x_zero_point, w_zero_point},
+//                   output, auto_pad, dilations, group,
+//                   kernel_shape.empty() ? vector<int>(weight->getDims().begin() + 2, weight->getDims().end())
+//                                        : kernel_shape,
+//                   pads, strides, act),
+//       x_zero_point(x_zero_point), w_zero_point(w_zero_point) {}
 
-optional<vector<Shape>> ConvIntegerObj::inferShape(const TensorVec &inputs) {
-    // Similar to ConvObj but for integer
-    const auto &input = inputs[0];
-    const auto &weight = inputs[1];
-    auto input_dims = input->getDims();
-    auto weight_dims = weight->getDims();
-    int ndim = input_dims.size() - 2;
-    vector<int> output_dims(ndim + 2);
-    output_dims[0] = input_dims[0];
-    output_dims[1] = weight_dims[0];
-    for (size_t i = 0; i < static_cast<size_t>(ndim); ++i) {
-        int input_size = input_dims[i + 2];
-        int kernel_size = kernel_shape[i];
-        int pad = i < pads.size() ? pads[i] : 0;
-        int stride = i < strides.size() ? strides[i] : 1;
-        int dilation = i < dilations.size() ? dilations[i] : 1;
-        int output_size = (input_size + 2 * pad - dilation * (kernel_size - 1) - 1) / stride + 1;
-        output_dims[i + 2] = output_size;
-    }
-    return {{{output_dims}}};
-}
+// optional<vector<Shape>> ConvIntegerObj::inferShape(const TensorVec &inputs) {
+//     // Similar to ConvObj but for integer
+//     const auto &input = inputs[0];
+//     const auto &weight = inputs[1];
+//     auto input_dims = input->getDims();
+//     auto weight_dims = weight->getDims();
+//     int ndim = input_dims.size() - 2;
+//     vector<int> output_dims(ndim + 2);
+//     output_dims[0] = input_dims[0];
+//     output_dims[1] = weight_dims[0];
+//     for (size_t i = 0; i < static_cast<size_t>(ndim); ++i) {
+//         int input_size = input_dims[i + 2];
+//         int kernel_size = kernel_shape[i];
+//         int pad = i < pads.size() ? pads[i] : 0;
+//         int stride = i < strides.size() ? strides[i] : 1;
+//         int dilation = i < dilations.size() ? dilations[i] : 1;
+//         int output_size = (input_size + 2 * pad - dilation * (kernel_size - 1) - 1) / stride + 1;
+//         output_dims[i + 2] = output_size;
+//     }
+//     return {{{output_dims}}};
+// }
 
 
 ConvBackwardFilterObj::ConvBackwardFilterObj(GraphObj *graph, Tensor inputX, Tensor diffY, Tensor bias, Tensor diffW,

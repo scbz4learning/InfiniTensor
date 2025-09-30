@@ -97,24 +97,24 @@ class ConvObj : public ConvBaseObj {
     OP_CLONE(ConvObj);
 };
 
-class ConvIntegerObj : public ConvBaseObj {
-  private:
-    Tensor x_zero_point;
-    Tensor w_zero_point;
+// class ConvIntegerObj : public ConvBaseObj {
+//   private:
+//     Tensor x_zero_point;
+//     Tensor w_zero_point;
 
-  public:
-    ConvIntegerObj(GraphObj *graph, 
-                   Tensor input, Tensor weight, Tensor bias, Tensor output,
-                   Tensor x_zero_point, Tensor w_zero_point,
-                   std::string auto_pad, const vector<int> &dilations_,
-                   int group_, const vector<int> &kernel_shape_,
-                   const vector<int> &pads_, const vector<int> &strides_,
-                   ActType act = ActType::None);
-    OP_CLONE(ConvIntegerObj);
+//   public:
+//     ConvIntegerObj(GraphObj *graph, 
+//                    Tensor input, Tensor weight, Tensor bias, Tensor output,
+//                    Tensor x_zero_point, Tensor w_zero_point,
+//                    std::string auto_pad, const vector<int> &dilations_,
+//                    int group_, const vector<int> &kernel_shape_,
+//                    const vector<int> &pads_, const vector<int> &strides_,
+//                    ActType act = ActType::None);
+//     OP_CLONE(ConvIntegerObj);
 
-    optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
-    int numInputs() const override { return 5; }
-};
+//     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
+//     int numInputs() const override { return 5; }
+// };
 
 class ConvTransposeObj : public ConvBaseObj {
   private:

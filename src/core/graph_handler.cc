@@ -52,80 +52,41 @@ Tensor GraphHandlerObj::tensor(Shape dims, int dtype) {
     return g->addTensor(std::move(dims), dtype_repr_convert(dtype));
 }
 
+
 Tensor GraphHandlerObj::conv(Tensor input, Tensor weight, Tensor bias, Tensor output,
-                             std::string auto_pad_str, const vector<int> &dilations,
-                             int group, const vector<int> &kernel_shape,
-                             const vector<int> &pads, const vector<int> &strides,
-                             ActType act) {
-    ConvBaseObj::PaddingMode auto_pad_enum = ConvObj::fromPaddingModeStr(auto_pad_str);
+                std::string auto_pad,
+                const std::vector<int> &dilations,
+                int group,
+                const std::vector<int> &kernel_shape,
+                const std::vector<int> &pads,
+                const std::vector<int> &strides,
+                ActType act = ActType::None) {
     if (output) {
-        g->addOpWithOutputs<ConvObj>(std::move(input), std::move(weight), std::move(bias),
-                                     output, auto_pad_enum, dilations, group, kernel_shape, pads, strides, act);
+        g->addOpWithOutputs<ConvObj>(std::move(input), std::move(weight), std::move(bias), output,
+            auto_pad, dilations, group, kernel_shape, pads, strides, act);
         return output;
     } else {
-        return g
-            ->addOp<ConvObj>(std::move(input), std::move(weight), std::move(bias), nullptr,
-                             auto_pad_enum, dilations, group, kernel_shape, pads, strides, act)
-            ->getOutput();
+        return g->addOp<ConvObj>(std::move(input), std::move(weight), std::move(bias), output,
+            auto_pad, dilations, group, kernel_shape, pads, strides, act)->getOutput();
     }
 }
 
-Tensor GraphHandlerObj::convTranspose(Tensor input, Tensor weight, Tensor output,
-                                      std::string auto_pad_str, const vector<int> &dilations,
-                                      int group, const vector<int> &pads, const vector<int> &strides,
-                                      const vector<int> &output_padding, const vector<int> &output_shape,
-                                      Tensor bias, ActType act) {
-    ConvBaseObj::PaddingMode auto_pad_enum = ConvObj::fromPaddingModeStr(auto_pad_str);
+Tensor GraphHandlerObj::convTransposed(Tensor input, Tensor weight, Tensor bias, Tensor output,
+                            std::string auto_pad,
+                            const std::vector<int> &dilations,
+                            int group,
+                            const std::vector<int> &pads,
+                            const std::vector<int> &strides,
+                            const std::vector<int> &output_padding,
+                            const std::vector<int> &output_shape,
+                            ActType act = ActType::None) {
     if (output) {
-        g->addOpWithOutputs<ConvTransposeObj>(std::move(input), std::move(weight), output,
-                                              auto_pad_enum, dilations, group, pads, strides,
-                                              output_padding, output_shape, std::move(bias), act);
+        g->addOpWithOutputs<ConvTransposeObj>(std::move(input), std::move(weight), std::move(bias), output,
+            auto_pad, dilations, group, pads, strides, output_padding, output_shape, act);
         return output;
     } else {
-        return g
-            ->addOp<ConvTransposeObj>(std::move(input), std::move(weight), output,
-                                      auto_pad_enum, dilations, group, pads, strides,
-                                      output_padding, output_shape, std::move(bias), act)
-            ->getOutput();
-    }
-}
-
-Tensor GraphHandlerObj::convInteger(Tensor input, Tensor weight, Tensor output,
-                                    Tensor x_zero_point, Tensor w_zero_point,
-                                    std::string auto_pad_str, const vector<int> &dilations,
-                                    int group, const vector<int> &kernel_shape,
-                                    const vector<int> &pads, const vector<int> &strides) {
-    ConvBaseObj::PaddingMode auto_pad_enum = ConvObj::fromPaddingModeStr(auto_pad_str);
-    if (output) {
-        g->addOpWithOutputs<ConvIntegerObj>(std::move(input), std::move(weight), output,
-                                            std::move(x_zero_point), std::move(w_zero_point),
-                                            auto_pad_enum, dilations, group, kernel_shape, pads, strides);
-        return output;
-    } else {
-        return g
-            ->addOp<ConvIntegerObj>(std::move(input), std::move(weight), output,
-                                    std::move(x_zero_point), std::move(w_zero_point),
-                                    auto_pad_enum, dilations, group, kernel_shape, pads, strides)
-            ->getOutput();
-    }
-}
-
-Tensor GraphHandlerObj::convBackwardFilter(Tensor inputX, Tensor diffY, Tensor diffW,
-                                           std::string auto_pad_str, const vector<int> &dilations,
-                                           int group, const vector<int> &pads, const vector<int> &strides,
-                                           Tensor bias, ActType act) {
-    ConvBaseObj::PaddingMode auto_pad_enum = ConvObj::fromPaddingModeStr(auto_pad_str);
-    if (diffW) {
-        g->addOpWithOutputs<ConvBackwardFilterObj>(std::move(inputX), std::move(diffY), diffW,
-                                                   auto_pad_enum, dilations, group, pads, strides,
-                                                   std::move(bias), act);
-        return diffW;
-    } else {
-        return g
-            ->addOp<ConvBackwardFilterObj>(std::move(inputX), std::move(diffY), diffW,
-                                           auto_pad_enum, dilations, group, pads, strides,
-                                           std::move(bias), act)
-            ->getOutput();
+        return g->addOp<ConvTransposeObj>(std::move(input), std::move(weight), std::move(bias), output,
+            auto_pad, dilations, group, pads, strides, output_padding, output_shape, act)->getOutput();
     }
 }
 

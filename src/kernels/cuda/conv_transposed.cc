@@ -49,95 +49,84 @@ class convBackwardDataCudnn : public Kernel {
     createCuDNNDescriptor(
         const Ref<ConvBaseObj> &op,
         const ConvTransposedCuDnnPerfRecordObj &record) const {
-        void *const inData = (op->getInputs(0)->getRawDataPtr<void *>());
-        void *const knData = (op->getInputs(1)->getRawDataPtr<void *>());
-        if (op->getInputs().size() > 2) // Bias is not supported yet
-            IT_TODO_HALT();
-        // void *const biasData = (op->getInputs(2)->getRawDataPtr<void
-        // *>());
-        void *const outData = (op->getOutput()->getRawDataPtr<void *>());
+        // 获取输入、权重、输出
+        const auto &input = op->getInputs(0);
+        const auto &weight = op->getInputs(1);
+        void* inData = input->getRawDataPtr<void*>();
+        void* knData = weight->getRawDataPtr<void*>();
+        void* outData = op->getOutput()->getRawDataPtr<void*>();
 
-        const auto [n, c, h, w, f, r, s] = op->getNCHWFRS();
-        const int channelsPerGrp = op->getChannelPerGroup();
-        const int g = op->getNumGroups();
-        const auto [ph, pw, sh, sw, dh, dw] = op->getPadStrideDilation();
-        // IT_ASSERT(g == 1, "Group convolution is not supported yet");
-
-        // set input format
-        cudnnTensorFormat_t tensorFormat =
-            (op->getOpType() == OpType::ConvTransNHWC) ? CUDNN_TENSOR_NHWC
-                                                       : CUDNN_TENSOR_NCHW;
-
-        // get inputs
+        // bias 可选
+        cudnnTensorDescriptor_t biasDesc = nullptr;
+        void* biasData = nullptr;
+        if (op->getInputs().size() > 2 && op->getBias() != nullptr && !op->getBias()->isNull()) {
+            biasData = op->getBias()->getRawDataPtr<void*>();
+            checkCudnnError(cudnnCreateTensorDescriptor(&biasDesc));
+            int M = op->getOutput()->getDims()[1]; // 输出通道数
+            int ndim = static_cast<int>(op->getOutput()->getDims().size() - 2);
+            std::vector<int> dims(ndim + 2, 1);
+            dims[0] = 1;
+            dims[1] = M;
+            std::vector<int> strides(ndim + 2, 1);
+            checkCudnnError(cudnnSetTensorNdDescriptor(
+                biasDesc, cudnnDataTypeConvert(op->getOutput()->getDType()),
+                dims.size(), dims.data(), strides.data()
+            ));
+        }
+        // input descriptor
         cudnnTensorDescriptor_t inDesc;
         checkCudnnError(cudnnCreateTensorDescriptor(&inDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(
-            inDesc, tensorFormat, CUDNN_DATA_FLOAT, n, f, h, w));
+        auto inputDims = input->getDims();
+        std::vector<int> inStrides(inputDims.size(), 1);
+        checkCudnnError(cudnnSetTensorNdDescriptor(
+            inDesc, cudnnDataTypeConvert(input->getDType()),
+            inputDims.size(), inputDims.data(), inStrides.data()
+        ));
 
-        // get kernels
+        // weight descriptor
         cudnnFilterDescriptor_t knDesc;
         checkCudnnError(cudnnCreateFilterDescriptor(&knDesc));
-        checkCudnnError(cudnnSetFilter4dDescriptor(
-            knDesc, CUDNN_DATA_FLOAT, tensorFormat, f, channelsPerGrp, r, s));
-        // get bias
-        cudnnTensorDescriptor_t biasDesc;
-        checkCudnnError(cudnnCreateTensorDescriptor(&biasDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(
-            biasDesc, tensorFormat, CUDNN_DATA_FLOAT, 1, f, 1, 1));
+        auto weightDims = weight->getDims();
+        checkCudnnError(cudnnSetFilterNdDescriptor(
+            knDesc, cudnnDataTypeConvert(weight->getDType()),
+            CUDNN_TENSOR_NCHW, weightDims.size(), weightDims.data()
+        ));
 
-        // get convlution descriptor
+        // convolution descriptor
         cudnnConvolutionDescriptor_t convDesc;
         checkCudnnError(cudnnCreateConvolutionDescriptor(&convDesc));
-        // TODO: CUDNN_CONVOLUTION is a tunable argument
-        checkCudnnError(cudnnSetConvolution2dDescriptor(
-            convDesc, ph, pw, sh, sw, dh, dw, MODES[record.mode],
-            CUDNN_DATA_FLOAT));
-        if (g > 1) {
-            checkCudnnError(cudnnSetConvolutionGroupCount(convDesc, g));
+        auto [pads, strides, dilations] = op->getPadStrideDilation();
+        int ndim = static_cast<int>(pads.size() / 2);
+        std::vector<int> padVec(pads.begin(), pads.begin() + ndim);
+        std::vector<int> strideVec(strides.begin(), strides.begin() + ndim);
+        std::vector<int> dilationVec(dilations.begin(), dilations.begin() + ndim);
+        checkCudnnError(cudnnSetConvolutionNdDescriptor(
+            convDesc, ndim, padVec.data(), strideVec.data(), dilationVec.data(),
+            MODES[record.mode], cudnnDataTypeConvert(input->getDType())
+        ));
+        if (op->getNumGroups() > 1) {
+            checkCudnnError(cudnnSetConvolutionGroupCount(convDesc, op->getNumGroups()));
         }
 
-        // get activation descriptor
+        // activation descriptor（不激活）
         cudnnActivationDescriptor_t actDesc;
         checkCudnnError(cudnnCreateActivationDescriptor(&actDesc));
-        // NOT_PROPAGATE_NAN is requierd by
-        // cudnnConvolotionBiasActivationForward
-        switch (op->getAct()) {
-        case ActType::Relu:
-            checkCudnnError(cudnnSetActivationDescriptor(
-                actDesc, CUDNN_ACTIVATION_RELU, CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        case ActType::Sigmoid:
-            checkCudnnError(cudnnSetActivationDescriptor(
-                actDesc, CUDNN_ACTIVATION_SIGMOID, CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        case ActType::None:
-            checkCudnnError(
-                cudnnSetActivationDescriptor(actDesc, CUDNN_ACTIVATION_IDENTITY,
-                                             CUDNN_NOT_PROPAGATE_NAN, 0));
-            break;
-        default:
-            assert(false);
-        }
+        checkCudnnError(cudnnSetActivationDescriptor(
+            actDesc, CUDNN_ACTIVATION_IDENTITY, CUDNN_NOT_PROPAGATE_NAN, 0
+        ));
 
-        const auto &outputShape = op->getOutput()->getDims();
-        int on, oh, ow, oc;
-        if (op->getOpType() == OpType::ConvTransNHWC) {
-            on = outputShape[0];
-            oh = outputShape[1];
-            ow = outputShape[2];
-            oc = outputShape[3];
-        } else {
-            on = outputShape[0];
-            oh = outputShape[2];
-            ow = outputShape[3];
-            oc = outputShape[1];
-        }
+        // output descriptor（直接用 OP/inferShape 的输出 shape）
         cudnnTensorDescriptor_t outDesc;
         checkCudnnError(cudnnCreateTensorDescriptor(&outDesc));
-        checkCudnnError(cudnnSetTensor4dDescriptor(
-            outDesc, tensorFormat, CUDNN_DATA_FLOAT, on, oc, oh, ow));
-        return tuple(inData, knData, outData, inDesc, knDesc, biasDesc,
-                     convDesc, actDesc, outDesc);
+        auto opOutDims = op->getOutput()->getDims();
+        std::vector<int> outStrides(opOutDims.size(), 1);
+        checkCudnnError(cudnnSetTensorNdDescriptor(
+            outDesc, cudnnDataTypeConvert(input->getDType()),
+            opOutDims.size(), opOutDims.data(), outStrides.data()
+        ));
+
+        return std::make_tuple(inData, knData, outData, inDesc, knDesc, biasDesc,
+                               convDesc, actDesc, outDesc);
     }
 
     bool cuDNNUnfused(const Ref<ConvBaseObj> &op,
@@ -158,59 +147,24 @@ class convBackwardDataCudnn : public Kernel {
             outData);
         if (stat != CUDNN_STATUS_SUCCESS)
             return false;
-        // TODO:
-        // // bias
-        // if (bias != nullptr) {
-        //     auto sz = op.getOutputs()[0]->size();
-        //     // TODO: element wise
-        //     t += sz * 2 / 400;
-        // }
-        // // act
-        // if (act != None) {
-        //     stat = cudnnActivationForward(cudnnHandle(), actDesc,
-        //                                   &alpha, inDesc, inData,
-        //                                   &beta, outDesc, outData);
-        //     checkCudaError(cudaDeviceSynchronize());
-        //     end = ch::high_resolution_clock::now();
-        //     if (stat != CUDNN_STATUS_SUCCESS) {
-        //         durtime = INFINITY;
-        //         break;
-        //     }
-        //     t +=
-        //         ch::duration_cast<ch::duration<double>>(end -
-        //         beg).count() * 1000; // ms
-        // }
 
-        // best = ConvResult{durtime, ALGOS[i], wsSize, false};
+        // bias 融合：elementwise加法
+        if (biasDesc && op->getBias() != nullptr && !op->getBias()->isNull()) {
+            float alpha_bias = 1.f, beta_bias = 1.f;
+            void* biasData = op->getBias()->getRawDataPtr<void*>();
+            stat = cudnnAddTensor(
+                context->cudnnHandle(),
+                &alpha_bias, biasDesc, biasData,
+                &beta_bias, outDesc, outData
+            );
+            if (stat != CUDNN_STATUS_SUCCESS)
+                return false;
+        }
 
-        // // w/ bias & act
-        // for (int j = 0; j < rounds + warmupRounds; ++j) {
-        //     cudnnStatus_t stat;
-        //     if (j == warmupRounds) {
-        //         checkCudaError(cudaDeviceSynchronize());
-        //         beg = ch::high_resolution_clock::now();
-        //     }
-        //     stat = cudnnConvolutionBiasActivationForward(
-        //         cudnnHandle(), &alpha, inDesc, inData, knDesc,
-        //         knData, convDesc, ALGOS[i], wsData, wsSize, &beta,
-        //         outDesc, outData, biasDesc, biasData, actDesc,
-        //         outDesc, outData);
-        //     if (stat != CUDNN_STATUS_SUCCESS) {
-        //         // checkCudnnError(stat);
-        //         // Do not checkCudnnError since not all algorithms
-        //         are
-        //         // supported
-        //         durtime_fuse = INFINITY;
-        //         break;
-        //     }
-        // }
-
-        // Destories in CUDA does not require sync. But cuDNN does not
-        // state whether sync is required before destories.
         checkCudnnError(cudnnDestroyTensorDescriptor(outDesc));
         checkCudnnError(cudnnDestroyActivationDescriptor(actDesc));
         checkCudnnError(cudnnDestroyConvolutionDescriptor(convDesc));
-        checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
+        if (biasDesc) checkCudnnError(cudnnDestroyTensorDescriptor(biasDesc));
         checkCudnnError(cudnnDestroyFilterDescriptor(knDesc));
         checkCudnnError(cudnnDestroyTensorDescriptor(inDesc));
         return true;
