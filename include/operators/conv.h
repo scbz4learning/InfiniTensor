@@ -26,6 +26,7 @@ class ConvBaseObj : public OperatorObj {
     }
 
   protected:
+    // attributes
     PaddingMode padding;
     vector<int> dilations;
     int group;
@@ -38,14 +39,13 @@ class ConvBaseObj : public OperatorObj {
   public:
     ConvBaseObj(GraphObj *graph, OpType opType, 
                 TensorVec inputs, Tensor &output,
-                std::string auto_pad = "NOTSET", const vector<int> &dilations = {},
-                int group = 1, const vector<int> &kernel_shape = {},
-                const vector<int> &pads = {}, const vector<int> &strides = {},
+                std::string auto_pad, const vector<int> &dilations_,
+                int group_, const vector<int> &kernel_shape_,
+                const vector<int> &pads_, const vector<int> &strides_,
                 ActType act = ActType::None);
     
     std::string toString() const override;
-
-    // Bias set to zeros if not provided, subclasses may override for zero_points
+\
     int numInputs() const override { return 3; }  
     int numOutputs() const override { return 1; }
 
@@ -57,15 +57,29 @@ class ConvBaseObj : public OperatorObj {
     vector<int> getStrides() const { return strides; }
     // virtual int getNumGroups() const { return group; }
     int getGroup() const { return group; }
-    auto getPadStrideDilation() const { return tuple(pads, strides, dilations); }
+
+    int N() const { return inputs[0]->getDims()[0]; }
+    int C() const { return inputs[0]->getDims()[1]; }
+    std::vector<int> spatialDims() const {
+        return std::vector<int>(inputs[0]->getDims().begin() + 2, 
+                                inputs[0]->getDims().end());
+    }
+    std::vector<int> kernelSpatialDims() const {
+        return std::vector<int>(inputs[1]->getDims().begin() + 2, 
+                                inputs[1]->getDims().end());
+    }
+    int M() const { return inputs[1]->getDims()[0]; }
     int getChannelPerGroup() const {
         return inputs[1]->getDims()[1];
     }
-    // Bias are set zeros if not provided
-    Tensor getBias() const { return inputs.size() > 2 ? inputs[2] : nullptr; }
+    
+    auto getPadStrideDilation() const { return tuple(pads, strides, dilations); }
+
+    Tensor getBias() const { return inputs[2]; }
     ActType getAct() const { return act; }
 
   private:
+    virtual void setAuxilaryAttributes();
     vector<int> getWorkloadVector() const override;
     vector<int> getOpAttrVector() const override;
 };
@@ -74,9 +88,9 @@ class ConvObj : public ConvBaseObj {
   public:
     ConvObj(GraphObj *graph, 
             Tensor input, Tensor weight, Tensor bias, Tensor output,
-            std::string auto_pad = "NOTSET", const vector<int> &dilations = {},
-            int group = 1, const vector<int> &kernel_shape = {},
-            const vector<int> &pads = {}, const vector<int> &strides = {},
+            std::string auto_pad, const vector<int> &dilations_,
+            int group_, const vector<int> &kernel_shape_,
+            const vector<int> &pads_, const vector<int> &strides_,
             ActType act = ActType::None);
 
     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
@@ -90,20 +104,16 @@ class ConvIntegerObj : public ConvBaseObj {
 
   public:
     ConvIntegerObj(GraphObj *graph, 
-                   Tensor input, Tensor weight, Tensor output,
-                   Tensor x_zero_point = nullptr, Tensor w_zero_point = nullptr,
-                   std::string auto_pad = "NOTSET", const vector<int> &dilations = {},
-                   int group = 1, const vector<int> &kernel_shape = {},
-                   const vector<int> &pads = {}, const vector<int> &strides = {});
+                   Tensor input, Tensor weight, Tensor bias, Tensor output,
+                   Tensor x_zero_point, Tensor w_zero_point,
+                   std::string auto_pad, const vector<int> &dilations_,
+                   int group_, const vector<int> &kernel_shape_,
+                   const vector<int> &pads_, const vector<int> &strides_,
+                   ActType act = ActType::None);
     OP_CLONE(ConvIntegerObj);
 
     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
-    int numInputs() const override {
-        int count = 2;  // input, weight
-        if (x_zero_point) count++;
-        if (w_zero_point) count++;
-        return count;
-    }
+    int numInputs() const override { return 5; }
 };
 
 class ConvTransposeObj : public ConvBaseObj {
@@ -112,25 +122,24 @@ class ConvTransposeObj : public ConvBaseObj {
     vector<int> output_shape;
 
   public:
-    ConvTransposeObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
-                     std::string auto_pad = "NOTSET", const vector<int> &dilations = {1, 1},
-                     int group = 1, const vector<int> &pads = {}, const vector<int> &strides = {1, 1},
-                     const vector<int> &output_padding = {}, const vector<int> &output_shape = {},
-                     Tensor bias = nullptr, ActType act = ActType::None);
+    ConvTransposeObj(GraphObj *graph, Tensor input, Tensor weight, Tensor bias, Tensor output,
+                     std::string auto_pad, const vector<int> &dilations_,
+                     int group_, const vector<int> &pads_, const vector<int> &strides_,
+                     const vector<int> &output_padding_, const vector<int> &output_shape_,
+                     ActType act = ActType::None);
     OP_CLONE(ConvTransposeObj);
 
     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
-    int numInputs() const override { return getBias() ? 3 : 2; }
-    std::pair<int, int> getOutputPadding() const { return {output_padding[0], output_padding[1]}; }
-    vector<int> getOutputShape() const { return output_shape; }
+
+    vector<int> getOutputPadding() const { return output_padding; }
 };
 
 class ConvBackwardFilterObj : public ConvBaseObj {
   public:
-    ConvBackwardFilterObj(GraphObj *graph, Tensor inputX, Tensor diffY, Tensor diffW,
-                          PaddingMode padding = PaddingMode::NOTSET, const vector<int> &dilations = {1, 1},
-                          int group = 1, const vector<int> &pads = {}, const vector<int> &strides = {1, 1},
-                          Tensor bias = nullptr, ActType act = ActType::None);
+    ConvBackwardFilterObj(GraphObj *graph, Tensor inputX, Tensor diffY, Tensor bias, Tensor diffW,
+                          std::string auto_pad, const vector<int> &dilations_,
+                          int group, const vector<int> &pads_, const vector<int> &strides_,
+                          ActType act = ActType::None);
     OP_CLONE(ConvBackwardFilterObj);
 
     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
